@@ -242,6 +242,8 @@ const APP_CSS = `
 .tf-prose ul[data-type="taskList"] li > label { margin-top: 3px; }
 .tf-prose ul[data-type="taskList"] li[data-checked="true"] > div { color: var(--tx4); text-decoration: line-through; }
 .tf-prose p.is-editor-empty:first-child::before { content: attr(data-placeholder); color: var(--tx4); float: left; height: 0; pointer-events: none; }
+.tf-piece-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+.tf-piece { background: var(--surface); border-radius: 16px; padding: 16px 18px; display: flex; flex-direction: column; min-width: 0; }
 .tf-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
 .tf-stats.tf-stats-4 { grid-template-columns: repeat(4, 1fr); }
 .tf-row { display: flex; align-items: center; gap: 12px; padding: 11px 0; }
@@ -1078,6 +1080,26 @@ const dueLabel = (ymd) => {
   if (diff <= 7)  return { text: `En ${diff} días`, color: "var(--tx2)", bg: "var(--surface-2)" };
   return { text: parseYMD(ymd).toLocaleDateString("es-AR", { day: "numeric", month: "short" }), color: "var(--tx3)", bg: "var(--surface-2)" };
 };
+// Flujo de una pieza de contenido. Las piezas viejas (sin estado) cuentan como "En producción".
+const CONTENT_STATUS = {
+  idea:       { label: "Idea",          color: "#8d93a0" },
+  production: { label: "En producción", color: "#3b6ef5" },
+  review:     { label: "Para aprobar",  color: "#e8912d" },
+  scheduled:  { label: "Programado",    color: "#a855f7" },
+  published:  { label: "Publicado",     color: "#16a34a" },
+};
+const CONTENT_FLOW = Object.keys(CONTENT_STATUS);
+const contentStatus = (p) => (CONTENT_STATUS[p?.status] ? p.status : "production");
+const isPublished = (p) => p?.status === "published";
+const ContentStatusSelect = ({ value, onChange }) => {
+  const st = CONTENT_STATUS[value] || CONTENT_STATUS.production;
+  return (
+    <select value={value} onChange={e => onChange(e.target.value)} onClick={e => e.stopPropagation()} aria-label="Estado de la pieza"
+      className="tf-status-select" style={{ color: st.color, background: st.color + "1a", padding: "5px 10px" }}>
+      {CONTENT_FLOW.map(k => <option key={k} value={k}>{CONTENT_STATUS[k].label}</option>)}
+    </select>
+  );
+};
 const CONTENT_TYPES = { post: { label: "Post", color: "#3b6ef5" }, reel: { label: "Reel", color: "#e86c4a" }, story: { label: "Story", color: "#f0a030" }, campana: { label: "Campaña", color: "#a855f7" }, otro: { label: "Otro", color: "#64748b" } };
 
 // Bloque con título de sección al estilo Nista (título fuerte + dato gris)
@@ -1096,7 +1118,7 @@ const LinkBtn = ({ children, onClick }) => (
 const Empty = ({ children }) => <p style={{ margin: "4px 0 2px", color: "var(--tx3)", fontSize: 14 }}>{children}</p>;
 const ClientDot = ({ client, size = 8 }) => <span style={{ width: size, height: size, borderRadius: "50%", background: client?.color || "var(--tx4)", flexShrink: 0, display: "inline-block" }} />;
 
-const Dashboard = ({ tasks, setTasks, clients, users, tags, setTags, pages, meetings, activity, setActiveSection, currentUser, addActivity }) => {
+const Dashboard = ({ tasks, setTasks, clients, users, tags, setTags, pages, setPages, meetings, activity, setActiveSection, openClient, currentUser, addActivity }) => {
   const today = toYMD(new Date());
   const [editingTask, setEditingTask] = useState(null);
   const [quick, setQuick] = useState("");
@@ -1111,6 +1133,15 @@ const Dashboard = ({ tasks, setTasks, clients, users, tags, setTags, pages, meet
     .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
   const myNext = open.filter(t => getAssigneeIds(t).includes(currentUser.id) && t.status !== "blocked" && t.dueDate > today)
     .sort((a, b) => a.dueDate.localeCompare(b.dueDate)).slice(0, 3);
+
+  // Contenido mío: piezas sin publicar cuya fecha de publicación es hoy o ya pasó
+  const myPieces = pages.filter(p => p.authorId === currentUser.id && !isPublished(p) && p.date);
+  const myContentToday = myPieces.filter(p => p.date <= today).sort((a, b) => a.date.localeCompare(b.date));
+  const myContentNext  = myPieces.filter(p => p.date > today && daysUntil(p.date) <= 3).sort((a, b) => a.date.localeCompare(b.date));
+  const advancePiece = (p) => {
+    setPages(prev => prev.map(x => x.id === p.id ? { ...x, status: "published" } : x));
+    addActivity(createEvent("task_status", `marcó como publicada "${p.title}"`, currentUser.id, { clientId: p.clientId }));
+  };
 
   // Esperando al cliente: bloqueadas, las más viejas primero
   const waiting = open.filter(t => t.status === "blocked")
@@ -1155,6 +1186,26 @@ const Dashboard = ({ tasks, setTasks, clients, users, tags, setTags, pages, meet
     addActivity(createEvent("task_status", `completó "${t.title}"`, currentUser.id, { clientId: t.clientId }));
   };
 
+  const ContentLine = ({ p }) => {
+    const c = clientOf(p.clientId); const dl = dueLabel(p.date);
+    const tp = CONTENT_TYPES[p.type] || CONTENT_TYPES.otro; const st = CONTENT_STATUS[contentStatus(p)];
+    const notes = p.notes || []; const pend = notes.filter(n => !n.checked).length;
+    return (
+      <div className="tf-row">
+        <button className="tf-check" onClick={() => advancePiece(p)} aria-label={`Marcar "${p.title}" como publicada`} title="Marcar como publicada" />
+        <div style={{ flex: 1, minWidth: 0, cursor: "pointer" }} onClick={() => c && openClient(c.id, "contenido")}>
+          <div className="tf-row-title"><span style={{ color: tp.color, fontWeight: 700, marginRight: 6 }}>{tp.label}</span>{p.title}</div>
+          <div className="tf-row-meta">
+            <ClientDot client={c} size={7} /> {c?.name || "Sin cliente"}
+            <span style={{ color: st.color }}>· {st.label}</span>
+            {notes.length > 0 && <span>· {pend === 0 ? "notas listas" : `${pend} ${pend === 1 ? "nota pendiente" : "notas pendientes"}`}</span>}
+          </div>
+        </div>
+        <span className="tf-pill" style={{ color: dl.color, background: dl.bg }}>{dl.text}</span>
+      </div>
+    );
+  };
+
   const TaskLine = ({ t, showCheck }) => {
     const c = clientOf(t.clientId); const dl = dueLabel(t.dueDate);
     return (
@@ -1187,7 +1238,7 @@ const Dashboard = ({ tasks, setTasks, clients, users, tags, setTags, pages, meet
 
       <div className="tf-stats tf-stats-4">
         {[
-          { n: "01", label: "Para hoy",              value: myDay.length },
+          { n: "01", label: "Para hoy",              value: myDay.length + myContentToday.length },
           { n: "02", label: "Entregas esta semana",  value: weekTasks.length },
           { n: "03", label: "Esperando al cliente",  value: waiting.length, alert: "#e5533d" },
           { n: "04", label: "Vencidas del equipo",   value: overdueCount,  alert: "#e8912d" },
@@ -1201,11 +1252,19 @@ const Dashboard = ({ tasks, setTasks, clients, users, tags, setTags, pages, meet
       </div>
 
       <div className="tf-2col">
-        <Section title="Mi día" meta={myDay.length || null}>
-          {myDay.length === 0 && <Empty>Nada vence hoy. Buen momento para adelantar lo que viene.</Empty>}
-          {myDay.map(t => <TaskLine key={t.id} t={t} showCheck />)}
-          {myNext.length > 0 && <>
+        <Section title="Mi día" meta={(myDay.length + myContentToday.length) || null}>
+          {myDay.length + myContentToday.length === 0 && <Empty>Nada vence hoy. Buen momento para adelantar lo que viene.</Empty>}
+          {myContentToday.length > 0 && <>
+            <div className="tf-subhead" style={{ marginTop: 0 }}>Contenido</div>
+            {myContentToday.map(p => <ContentLine key={p.id} p={p} />)}
+          </>}
+          {myDay.length > 0 && <>
+            {myContentToday.length > 0 && <div className="tf-subhead">Tareas</div>}
+            {myDay.map(t => <TaskLine key={t.id} t={t} showCheck />)}
+          </>}
+          {(myNext.length > 0 || myContentNext.length > 0) && <>
             <div className="tf-subhead">Próximo</div>
+            {myContentNext.map(p => <ContentLine key={p.id} p={p} />)}
             {myNext.map(t => <TaskLine key={t.id} t={t} showCheck />)}
           </>}
         </Section>
@@ -1246,9 +1305,10 @@ const Dashboard = ({ tasks, setTasks, clients, users, tags, setTags, pages, meet
                   </button>
                 ); })}
                 {dayPosts.map(p => { const tp = CONTENT_TYPES[p.type] || CONTENT_TYPES.otro; return (
-                  <div key={p.id} className="tf-chip tf-chip-post" title={`${tp.label}: ${p.title}`}>
+                  <button key={p.id} className="tf-chip" onClick={() => openClient(p.clientId, "contenido")} title={`${tp.label}: ${p.title} · ${CONTENT_STATUS[contentStatus(p)].label}`}
+                    style={{ opacity: isPublished(p) ? .5 : 1, textDecoration: isPublished(p) ? "line-through" : "none" }}>
                     <span style={{ color: tp.color, fontWeight: 700 }}>{tp.label}</span><span>{p.title}</span>
-                  </div>
+                  </button>
                 ); })}
                 {dayTasks.length + dayPosts.length === 0 && <div style={{ fontSize: 12, color: "var(--tx5)", padding: "4px 2px" }}>—</div>}
               </div>
@@ -1421,8 +1481,10 @@ const ClientsView = ({ clients, setClients, onDeleteClient, canManage, tasks, pa
 };
 
 // ─── Client Detail ────────────────────────────────────────────────────────────
-const ClientDetail = ({ client, clients, setClients, tasks, setTasks, pages, setPages, meetings, setMeetings, tags, setTags, users, currentUser, onBack, addActivity }) => {
-  const [tab, setTab]                 = useState("tasks");
+const ClientDetail = ({ initialTab, client, clients, setClients, tasks, setTasks, pages, setPages, meetings, setMeetings, tags, setTags, users, currentUser, onBack, addActivity }) => {
+  const TAB_SLUGS = { contenido: "pages", reuniones: "meetings", tareas: "tasks" };
+  const [tab, setTab]                 = useState(TAB_SLUGS[initialTab] || "tasks");
+  useEffect(() => { if (initialTab && TAB_SLUGS[initialTab]) setTab(TAB_SLUGS[initialTab]); }, [initialTab]);
   const [editingTask, setEditingTask] = useState(null);
   const [showNewTask, setShowNewTask] = useState(false);
   const [editingPage, setEditingPage] = useState(null);
@@ -1430,7 +1492,7 @@ const ClientDetail = ({ client, clients, setClients, tasks, setTasks, pages, set
   const [showMeetingModal, setShowMeetingModal] = useState(false);
   const [editingMeeting, setEditingMeeting]     = useState(null);
   const [showEditClient, setShowEditClient]     = useState(false);
-  const emptyPageForm = () => ({ title: "", content: "", contentDoc: null, type: "post", authorId: currentUser.id, date: toYMD(new Date()), notes: [] });
+  const emptyPageForm = () => ({ title: "", content: "", contentDoc: null, status: "production", type: "post", authorId: currentUser.id, date: toYMD(new Date()), notes: [] });
   const [pageForm, setPageForm]       = useState(emptyPageForm());
   const [tagFilter, setTagFilter]     = useState("all");
   const [clientForm, setClientForm]   = useState(null);
@@ -1482,13 +1544,26 @@ const ClientDetail = ({ client, clients, setClients, tasks, setTasks, pages, set
   };
   const savePage = () => {
     if (!pageForm.title.trim()) return;
-    const data = { title: pageForm.title, content: pageForm.content, contentDoc: pageForm.contentDoc || null, type: pageForm.type || "post", authorId: pageForm.authorId || currentUser.id, date: pageForm.date || toYMD(new Date()), notes: (pageForm.notes || []).filter(n => n.text.trim()) };
-    if (editingPage) setPages(pages.map(p => p.id === editingPage.id ? { ...p, ...data } : p));
-    else setPages([...pages, { id: "p" + Date.now(), clientId: client.id, ...data, createdAt: Date.now() }]);
+    const data = { title: pageForm.title, content: pageForm.content, contentDoc: pageForm.contentDoc || null, status: pageForm.status || "production", type: pageForm.type || "post", authorId: pageForm.authorId || currentUser.id, date: pageForm.date || toYMD(new Date()), notes: (pageForm.notes || []).filter(n => n.text.trim()) };
+    if (editingPage) {
+      setPages(pages.map(p => p.id === editingPage.id ? { ...p, ...data } : p));
+      if (contentStatus(editingPage) !== data.status) addActivity(createEvent("task_status", `movió "${data.title}" a ${CONTENT_STATUS[data.status].label}`, currentUser.id, { clientId: client.id }));
+    } else {
+      setPages([...pages, { id: "p" + Date.now(), clientId: client.id, ...data, createdAt: Date.now() }]);
+      addActivity(createEvent("task_created", `sumó la pieza "${data.title}" en ${liveClient.name}`, currentUser.id, { clientId: client.id }));
+    }
     setPageForm(emptyPageForm()); setEditingPage(null); setShowPageModal(false);
   };
 
-  const tabList = [{ id: "tasks", label: "Tareas", count: cTasks.filter(t => t.status !== "done").length }, { id: "pages", label: "Contenido", count: cPages.length }, { id: "meetings", label: "Reuniones", count: cMeetings.length }];
+  const setPieceStatus = (p, st) => {
+    setPages(prev => prev.map(x => x.id === p.id ? { ...x, status: st } : x));
+    addActivity(createEvent("task_status", `movió "${p.title}" a ${CONTENT_STATUS[st].label}`, currentUser.id, { clientId: client.id }));
+  };
+  const pendingPieces   = cPages.filter(p => !isPublished(p)).sort((a, b) => (a.date || "9").localeCompare(b.date || "9"));
+  const publishedPieces = cPages.filter(isPublished).sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+  const [showPublished, setShowPublished] = useState(false);
+
+  const tabList = [{ id: "tasks", label: "Tareas", count: cTasks.filter(t => t.status !== "done").length }, { id: "pages", label: "Contenido", count: cPages.filter(p => !isPublished(p)).length }, { id: "meetings", label: "Reuniones", count: cMeetings.length }];
   const [taskView, setTaskView] = usePersisted("tf-client-tasks-view", "board");
   const act = useTaskActions({ tasks, setTasks, addActivity, currentUser, clientName: liveClient.name });
   const openEditClient = () => { setClientForm({ name: liveClient.name, industry: liveClient.industry || "", status: liveClient.status || "active", since: liveClient.since || new Date().getFullYear(), services: liveClient.services || [], color: liveClient.color || CLIENT_COLORS[0] }); setShowEditClient(true); };
@@ -1554,53 +1629,59 @@ const ClientDetail = ({ client, clients, setClients, tasks, setTasks, pages, set
         <div>
           
           {cPages.length === 0 && <div className="tf-card" style={{ padding: 28 }}><Empty>Todavía no hay piezas de contenido. Sumá posts, reels o stories para verlas en el calendario.</Empty></div>}
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: 16 }}>
-            {[...cPages].sort((a,b) => (b.date||"").localeCompare(a.date||"")).map(p => {
-              const author   = users.find(u => u.id === p.authorId);
-              const typeMap  = { post: { label: "Post", color: "#3b6ef5" }, reel: { label: "Reel", color: "#e86c4a" }, story: { label: "Story", color: "#f0a030" }, campana: { label: "Campaña", color: "#a855f7" }, otro: { label: "Otro", color: "#64748b" } };
-              const tp       = typeMap[p.type] || typeMap.otro;
-              const notes    = p.notes || [];
-              const checked  = notes.filter(n => n.checked).length;
-              return (
-                <div key={p.id} className="tf-card" style={{ overflow: "hidden", display: "flex", flexDirection: "column" }}>
-                  <div style={{ padding: "16px 18px", flex: 1 }}>
-                    <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", marginBottom: 10 }}>
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <span style={{ fontSize: 10, fontWeight: 700, color: tp.color, background: tp.color + "15", padding: "2px 8px", borderRadius: 20 }}>{tp.label}</span>
-                        <div style={{ fontSize: 14, fontWeight: 700, marginTop: 6, lineHeight: 1.3 }}>{p.title}</div>
+          {[["Pendiente", pendingPieces, true], ["Publicado", publishedPieces, showPublished]].map(([groupTitle, list, visible]) => list.length > 0 && (
+            <div key={groupTitle} style={{ marginBottom: 24 }}>
+              <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginBottom: 12 }}>
+                <h3 style={{ margin: 0, fontSize: 18, fontWeight: 600 }}>{groupTitle} <span style={{ color: "var(--tx4)", fontWeight: 500 }}>{list.length}</span></h3>
+                {groupTitle === "Publicado" && <button className="tf-back" style={{ margin: 0 }} onClick={() => setShowPublished(v => !v)}>{showPublished ? "Ocultar" : "Mostrar"}</button>}
+              </div>
+              {visible && <div className="tf-piece-grid">
+                {list.map(p => {
+                  const author = users.find(u => u.id === p.authorId);
+                  const tp     = CONTENT_TYPES[p.type] || CONTENT_TYPES.otro;
+                  const notes  = p.notes || [];
+                  const checked = notes.filter(n => n.checked).length;
+                  const published = isPublished(p);
+                  const dl = p.date ? dueLabel(p.date) : null;
+                  const openEdit = () => { setEditingPage(p); setPageForm({ title: p.title, content: p.content, contentDoc: p.contentDoc || null, status: contentStatus(p), type: p.type || "post", authorId: p.authorId || currentUser.id, date: p.date || toYMD(new Date()), notes: p.notes || [] }); setShowPageModal(true); };
+                  return (
+                    <div key={p.id} className="tf-piece" style={{ opacity: published ? .7 : 1 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
+                        <span style={{ fontSize: 12, fontWeight: 700, color: tp.color }}>{tp.label}</span>
+                        <span style={{ marginLeft: "auto" }}><ContentStatusSelect value={contentStatus(p)} onChange={st => setPieceStatus(p, st)} /></span>
                       </div>
-                      <div style={{ display: "flex", gap: 2, flexShrink: 0, marginLeft: 8 }}>
-                        <button onClick={() => setPreviewPage(p)} title="Vista previa" style={{ background: "none", border: "none", cursor: "pointer", color: "var(--tx4)", padding: 3 }}><Icon name="eye" size={13} /></button>
-                        <button onClick={() => { setEditingPage(p); setPageForm({ title: p.title, content: p.content, contentDoc: p.contentDoc || null, type: p.type || "post", authorId: p.authorId || currentUser.id, date: p.date || toYMD(new Date()), notes: p.notes || [] }); setShowPageModal(true); }} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--tx4)", padding: 3 }}><Icon name="edit" size={13} /></button>
-                        <button onClick={() => { if (window.confirm(`¿Borrar "${p.title}"?`)) setPages(pages.filter(pg => pg.id !== p.id)); }} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--tx5)", padding: 3 }}><Icon name="trash" size={13} /></button>
+                      <div onClick={() => setPreviewPage(p)} style={{ cursor: "pointer", flex: 1 }}>
+                        <div style={{ fontSize: 17, fontWeight: 600, lineHeight: 1.3, letterSpacing: "-0.01em" }}>{p.title}</div>
+                        {p.content && <p style={{ margin: "6px 0 0", fontSize: 13, color: "var(--tx3)", lineHeight: 1.5, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{p.content}</p>}
                       </div>
-                    </div>
-                    {p.content && <p style={{ margin: "0 0 10px", fontSize: 12, color: "var(--tx2)", lineHeight: 1.6, display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{p.content}</p>}
-                    {notes.length > 0 && (
-                      <div style={{ marginBottom: 10 }}>
-                        <div style={{ fontSize: 10, fontWeight: 700, color: "var(--tx4)", marginBottom: 5 }}>Notas {checked}/{notes.length}</div>
-                        {notes.map((n, i) => (
-                          <div key={i} style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 4 }}>
-                            <button onClick={() => setPages(pages.map(pg => pg.id !== p.id ? pg : { ...pg, notes: pg.notes.map((nn, ii) => ii === i ? { ...nn, checked: !nn.checked } : nn) }))}
-                              style={{ width: 14, height: 14, borderRadius: 3, border: `1.5px solid ${n.checked ? "#3db88a" : "var(--line-strong)"}`, background: n.checked ? "#3db88a" : "transparent", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", color: "#fff", fontSize: 9, cursor: "pointer", padding: 0 }}>
-                              {n.checked ? "✓" : ""}
-                            </button>
-                            <span style={{ fontSize: 12, color: n.checked ? "var(--tx4)" : "var(--tx2)", textDecoration: n.checked ? "line-through" : "none", flex: 1 }}>{n.text}</span>
+                      {notes.length > 0 && (
+                        <div style={{ marginTop: 12 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "var(--tx3)", marginBottom: 6 }}>
+                            <span>Notas {checked}/{notes.length}</span>
+                            <div style={{ flex: 1, height: 3, background: "var(--surface-2)", borderRadius: 3, overflow: "hidden" }}><div style={{ width: `${(checked / notes.length) * 100}%`, height: "100%", background: "#16a34a" }} /></div>
                           </div>
-                        ))}
+                          {notes.map((n, i) => (
+                            <label key={i} style={{ display: "flex", alignItems: "flex-start", gap: 8, marginBottom: 4, cursor: "pointer" }}>
+                              <input type="checkbox" checked={!!n.checked} onChange={() => setPages(pages.map(pg => pg.id !== p.id ? pg : { ...pg, notes: pg.notes.map((nn, ii) => ii === i ? { ...nn, checked: !nn.checked } : nn) }))} style={{ marginTop: 2, accentColor: "#16a34a" }} />
+                              <span style={{ fontSize: 13, color: n.checked ? "var(--tx4)" : "var(--tx2)", textDecoration: n.checked ? "line-through" : "none" }}>{n.text}</span>
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 14, paddingTop: 12, borderTop: "1px solid var(--line-soft)" }}>
+                        {author && <Avatar user={author} size={22} />}
+                        {dl && !published ? <span className="tf-pill" style={{ color: dl.color, background: dl.bg }}>{dl.text}</span> : p.date && <span style={{ fontSize: 12, color: "var(--tx4)" }}>{fmtDay(p.date)}</span>}
+                        <span style={{ marginLeft: "auto", display: "flex", gap: 2 }}>
+                          <button onClick={openEdit} className="tf-icon-btn" aria-label="Editar pieza"><Icon name="edit" size={14} /></button>
+                          <button onClick={() => { if (window.confirm(`¿Borrar "${p.title}"?`)) setPages(pages.filter(pg => pg.id !== p.id)); }} className="tf-icon-btn" aria-label="Borrar pieza"><Icon name="trash" size={14} /></button>
+                        </span>
                       </div>
-                    )}
-                  </div>
-                  <div style={{ padding: "10px 18px", borderTop: "1px solid var(--line-soft)", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                      {author && <><Avatar user={author} size={18} /><span style={{ fontSize: 11, color: "var(--tx3)" }}>{author.name}</span></>}
                     </div>
-                    {p.date && <span style={{ fontSize: 11, color: "var(--tx4)" }}>{fmtDay(p.date)}</span>}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+                  );
+                })}
+              </div>}
+            </div>
+          ))}
         </div>
       )}
 
@@ -1676,7 +1757,7 @@ const ClientDetail = ({ client, clients, setClients, tasks, setTasks, pages, set
 
             <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
               <Btn variant="secondary" onClick={() => setPreviewPage(null)}>Cerrar</Btn>
-              <Btn variant="accent" onClick={() => { setPreviewPage(null); setEditingPage(p); setPageForm({ title: p.title, content: p.content, contentDoc: p.contentDoc || null, type: p.type || "post", authorId: p.authorId || currentUser.id, date: p.date || toYMD(new Date()), notes: p.notes || [] }); setShowPageModal(true); }}>
+              <Btn variant="accent" onClick={() => { setPreviewPage(null); setEditingPage(p); setPageForm({ title: p.title, content: p.content, contentDoc: p.contentDoc || null, status: contentStatus(p), type: p.type || "post", authorId: p.authorId || currentUser.id, date: p.date || toYMD(new Date()), notes: p.notes || [] }); setShowPageModal(true); }}>
                 <span style={{ display: "flex", alignItems: "center", gap: 6 }}><Icon name="edit" size={13} /> Editar</span>
               </Btn>
             </div>
@@ -1691,10 +1772,13 @@ const ClientDetail = ({ client, clients, setClients, tasks, setTasks, pages, set
             <Select label="Tipo" value={pageForm.type || "post"} onChange={e => setPageForm({ ...pageForm, type: e.target.value })}>
               <option value="post">Post</option><option value="reel">Reel</option><option value="story">Story</option><option value="campana">Campaña</option><option value="otro">Otro</option>
             </Select>
-            <Select label="Creado por" value={pageForm.authorId || currentUser.id} onChange={e => setPageForm({ ...pageForm, authorId: e.target.value })}>
+            <Select label="Responsable" value={pageForm.authorId || currentUser.id} onChange={e => setPageForm({ ...pageForm, authorId: e.target.value })}>
               {users.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
             </Select>
-            <div style={{ gridColumn: "1/-1" }}><Input label="Fecha" type="date" value={pageForm.date || toYMD(new Date())} onChange={e => setPageForm({ ...pageForm, date: e.target.value })} /></div>
+            <Input label="Fecha de publicación" type="date" value={pageForm.date || toYMD(new Date())} onChange={e => setPageForm({ ...pageForm, date: e.target.value })} />
+            <Select label="Estado" value={pageForm.status || "production"} onChange={e => setPageForm({ ...pageForm, status: e.target.value })}>
+              {CONTENT_FLOW.map(k => <option key={k} value={k}>{CONTENT_STATUS[k].label}</option>)}
+            </Select>
             <div style={{ gridColumn: "1/-1" }}>
               <RichEditor key={editingPage?.id || "nuevo"} label="Brief y copy" doc={pageForm.contentDoc} text={pageForm.content}
                 onChange={({ doc, text }) => setPageForm(f => ({ ...f, contentDoc: doc, content: text }))}
@@ -2239,9 +2323,9 @@ function TeamFlowApp({ theme, toggleTheme }) {
   // Navegación con dirección propia (#/clientes/c123): se puede compartir el link y usar "atrás"
   const SLUGS = { home: "inicio", clients: "clientes", tasks: "tareas", meetings: "reuniones", workload: "carga", calendar: "calendario", activity: "actividad", settings: "ajustes" };
   const parseHash = () => {
-    const [, sec, id] = (window.location.hash.match(/^#\/([^/]+)(?:\/([^/?]+))?/) || []);
+    const [, sec, id, sub] = (window.location.hash.match(/^#\/([^/]+)(?:\/([^/?]+))?(?:\/([^/?]+))?/) || []);
     const section = Object.keys(SLUGS).find(k => SLUGS[k] === sec) || "home";
-    return section === "clients" && id ? { section: "client-detail", clientId: decodeURIComponent(id) } : { section, clientId: null };
+    return section === "clients" && id ? { section: "client-detail", clientId: decodeURIComponent(id), tab: sub || null } : { section, clientId: null, tab: null };
   };
   const [route, setRoute] = useState(parseHash);
   useEffect(() => {
@@ -2249,8 +2333,8 @@ function TeamFlowApp({ theme, toggleTheme }) {
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
-  const go = (section, clientId) => {
-    const hash = section === "client-detail" ? `#/clientes/${encodeURIComponent(clientId)}` : `#/${SLUGS[section] || "inicio"}`;
+  const go = (section, clientId, tab) => {
+    const hash = section === "client-detail" ? `#/clientes/${encodeURIComponent(clientId)}${tab ? `/${tab}` : ""}` : `#/${SLUGS[section] || "inicio"}`;
     if (window.location.hash !== hash) window.location.hash = hash; else setRoute(parseHash());
     window.scrollTo?.(0, 0);
   };
@@ -2489,9 +2573,9 @@ function TeamFlowApp({ theme, toggleTheme }) {
 
   const renderContent = () => {
     if (activeSection === "client-detail" && selectedClient)
-      return <ClientDetail client={selectedClient} clients={visibleClients} setClients={setClients} tasks={tasks} setTasks={setTasksTracked} pages={pages} setPages={setPages} meetings={meetings} setMeetings={setMeetings} tags={tags} setTags={setTags} users={users} currentUser={currentUser} onBack={() => setActiveSection("clients")} addActivity={addActivity} />;
+      return <ClientDetail key={selectedClient.id} initialTab={route.tab} client={selectedClient} clients={visibleClients} setClients={setClients} tasks={tasks} setTasks={setTasksTracked} pages={pages} setPages={setPages} meetings={meetings} setMeetings={setMeetings} tags={tags} setTags={setTags} users={users} currentUser={currentUser} onBack={() => setActiveSection("clients")} addActivity={addActivity} />;
     switch (activeSection) {
-      case "home":     return <Dashboard tasks={tasks} setTasks={setTasksTracked} clients={visibleClients} users={users} tags={tags} setTags={setTags} pages={pages} meetings={meetings} activity={activity} setActiveSection={setActiveSection} currentUser={currentUser} addActivity={addActivity} />;
+      case "home":     return <Dashboard tasks={tasks} setTasks={setTasksTracked} clients={visibleClients} users={users} tags={tags} setTags={setTags} pages={pages} setPages={setPages} meetings={meetings} activity={activity} setActiveSection={setActiveSection} openClient={(id, tab) => go("client-detail", id, tab)} currentUser={currentUser} addActivity={addActivity} />;
       case "clients":  return <ClientsView clients={visibleClients} setClients={setClients} onDeleteClient={deleteClient} canManage={canManage} tasks={tasks} pages={pages} meetings={meetings} openClient={id => go("client-detail", id)} />;
       case "tasks":    return <TasksView tasks={tasks} setTasks={setTasksTracked} clients={visibleClients} users={users} tags={tags} setTags={setTags} currentUser={currentUser} addActivity={addActivity} />;
       case "meetings": return <MeetingsView meetings={meetings} setMeetings={setMeetings} clients={visibleClients} users={users} tasks={tasks} setTasks={setTasksTracked} currentUser={currentUser} addActivity={addActivity} />;
