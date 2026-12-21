@@ -216,6 +216,13 @@ const APP_CSS = `
 .tf-cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
 .tf-cal-dow { font-size: 12px; color: var(--tx3); padding: 0 8px 4px; }
 .tf-cal-cell { background: var(--surface); border-radius: 12px; min-height: 112px; padding: 8px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.tf-cal-add { width: 24px; height: 24px; border-radius: 7px; border: none; background: transparent; color: var(--tx4); cursor: pointer; display: flex; align-items: center; justify-content: center; opacity: 0; transition: opacity .12s, background .12s; }
+.tf-cal-cell:hover .tf-cal-add, .tf-cal-add:focus-visible, .tf-cal-add[aria-expanded="true"] { opacity: 1; }
+.tf-cal-add:hover { background: var(--surface-2); color: var(--tx); }
+@media (hover: none) { .tf-cal-add { opacity: 1; } }
+.tf-menu { position: absolute; top: 28px; right: 0; z-index: 50; background: var(--raised); border-radius: 12px; box-shadow: var(--shadow); padding: 6px; min-width: 150px; display: flex; flex-direction: column; }
+.tf-menu button { display: flex; align-items: center; gap: 8px; border: none; background: none; padding: 9px 10px; border-radius: 8px; font-size: 14px; color: var(--tx); cursor: pointer; text-align: left; }
+.tf-menu button:hover { background: var(--surface-2); }
 .tf-cal-cell.empty { background: transparent; }
 .tf-cal-cell.today { box-shadow: inset 0 0 0 1.5px var(--tx); }
 .tf-cal-day { font-size: 13px; color: var(--tx3); margin-bottom: 2px; }
@@ -539,11 +546,11 @@ const SubtaskModal = ({ subtask, users, currentUser, onSave, onClose }) => {
 };
 
 // ─── Task Modal ───────────────────────────────────────────────────────────────
-const TaskModal = ({ task, clients, users, tags, setTags, currentUser, onSave, onClose }) => {
+const TaskModal = ({ task, defaults = {}, clients, users, tags, setTags, currentUser, onSave, onClose }) => {
   const [form, setForm] = useState({
-    title: task?.title || "", clientId: task?.clientId || clients[0]?.id || "",
+    title: task?.title || "", clientId: task?.clientId || defaults.clientId || clients[0]?.id || "",
     assigneeIds: task?.assigneeIds || (task?.assigneeId ? [task.assigneeId] : [currentUser.id]),
-    startDate: task?.startDate || "", dueDate: task?.dueDate || "",
+    startDate: task?.startDate || "", dueDate: task?.dueDate || defaults.dueDate || "",
     priority: task?.priority || "medium", status: task?.status || "todo",
     tagIds: task?.tagIds || [], hours: task?.hours || "", notes: task?.notes || "",
     blockedReason: task?.blockedReason || "", subtasks: task?.subtasks || [],
@@ -1506,6 +1513,89 @@ const ClientsView = ({ clients, setClients, onDeleteClient, canManage, tasks, pa
   );
 };
 
+// ─── Pieza de contenido: formulario compartido (ficha del cliente y calendario) ─
+const emptyPieceForm = (currentUser, defaults = {}) => ({ title: "", content: "", contentDoc: null, status: "production", trial: false, releaseDate: "", type: "post", authorId: currentUser.id, date: toYMD(new Date()), notes: [], ...defaults });
+const pieceToForm = (p, currentUser) => ({ title: p.title, clientId: p.clientId, content: p.content, contentDoc: p.contentDoc || null, status: contentStatus(p), type: p.type || "post", authorId: p.authorId || currentUser.id, date: p.date || toYMD(new Date()), notes: p.notes || [], trial: !!p.trial, releaseDate: p.releaseDate || "" });
+const pieceFromForm = (f, currentUser) => ({
+  title: f.title.trim(), content: f.content, contentDoc: f.contentDoc || null, status: f.status || "production",
+  trial: !!f.trial, releaseDate: f.trial ? (f.releaseDate || addDays(f.date || toYMD(new Date()), 1)) : "",
+  type: f.type || "post", authorId: f.authorId || currentUser.id, date: f.date || toYMD(new Date()),
+  notes: (f.notes || []).filter(n => n.text.trim()),
+});
+const PieceFormFields = ({ form, setForm, users, currentUser, editorKey, clients }) => (
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0 16px" }}>
+            <div style={{ gridColumn: "1/-1" }}><Input label="Título" placeholder="Ej: Post lanzamiento nuevo producto" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} autoFocus /></div>
+            {clients && <div style={{ gridColumn: "1/-1" }}>
+              <Select label="Cliente" value={form.clientId} onChange={e => setForm({ ...form, clientId: e.target.value })}>{clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</Select>
+            </div>}
+            <Select label="Tipo" value={form.type || "post"} onChange={e => setForm({ ...form, type: e.target.value })}>
+              <option value="post">Post</option><option value="reel">Reel</option><option value="story">Story</option><option value="campana">Campaña</option><option value="otro">Otro</option>
+            </Select>
+            <Select label="Responsable" value={form.authorId || currentUser.id} onChange={e => setForm({ ...form, authorId: e.target.value })}>
+              {users.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
+            </Select>
+            <div style={{ gridColumn: "1/-1", marginBottom: 16 }}>
+              <label className="tf-toggle">
+                <input type="checkbox" checked={!!form.trial} onChange={e => {
+                  const trial = e.target.checked;
+                  setForm(f => ({ ...f, trial,
+                    releaseDate: trial ? (f.releaseDate || addDays(f.date || toYMD(new Date()), 1)) : "",
+                    status: !trial && f.status === "release" ? "scheduled" : f.status }));
+                }} />
+                <span><strong>Reel de prueba</strong><br /><span style={{ color: "var(--tx3)", fontSize: 13 }}>Se publica primero solo para no seguidores y después se libera a todos.</span></span>
+              </label>
+            </div>
+            <Input label={form.trial ? "Publicación de prueba" : "Fecha de publicación"} type="date" value={form.date || toYMD(new Date())} onChange={e => setForm({ ...form, date: e.target.value })} />
+            {form.trial
+              ? <Input label="Fecha de liberación" type="date" value={form.releaseDate || addDays(form.date || toYMD(new Date()), 1)} min={form.date} onChange={e => setForm({ ...form, releaseDate: e.target.value })} />
+              : <div />}
+            <div style={{ gridColumn: "1/-1" }}>
+              <Select label="Estado" value={form.status || "production"} onChange={e => setForm({ ...form, status: e.target.value })}>
+                {flowFor(form).map(k => <option key={k} value={k}>{statusLabel(form, k)}</option>)}
+              </Select>
+            </div>
+            <div style={{ gridColumn: "1/-1" }}>
+              <RichEditor key={editorKey} label="Brief y copy" doc={form.contentDoc} text={form.content}
+                onChange={({ doc, text }) => setForm(f => ({ ...f, contentDoc: doc, content: text }))}
+                placeholder="Mensaje principal, copy, referencias… (# título, - lista, [] checklist)" />
+            </div>
+            <div style={{ gridColumn: "1/-1" }}>
+              <label className="tf-label">
+                Action notes {form.notes?.length > 0 && <span style={{ color: "var(--tx4)", fontWeight: 400 }}>({form.notes.filter(n=>n.checked).length}/{form.notes.length})</span>}
+              </label>
+              {(form.notes || []).map((n, i) => (
+                <div key={i} style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+                  <button onClick={() => setForm(f => ({ ...f, notes: f.notes.map((nn, ii) => ii === i ? { ...nn, checked: !nn.checked } : nn) }))}
+                    style={{ width: 16, height: 16, borderRadius: 4, border: `1.5px solid ${n.checked ? "#3db88a" : "var(--line-strong)"}`, background: n.checked ? "#3db88a" : "transparent", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", color: "#fff", fontSize: 10, cursor: "pointer", padding: 0 }}>
+                    {n.checked ? "✓" : ""}
+                  </button>
+                  <input value={n.text} onChange={e => setForm(f => ({ ...f, notes: f.notes.map((nn, ii) => ii === i ? { ...nn, text: e.target.value } : nn) }))}
+                    style={{ flex: 1, border: "1.5px solid var(--line)", borderRadius: 6, padding: "6px 10px", fontSize: 13, fontFamily: "inherit", outline: "none", background: "var(--field)", textDecoration: n.checked ? "line-through" : "none", color: n.checked ? "var(--tx3)" : "var(--tx)" }} />
+                  <button onClick={() => setForm(f => ({ ...f, notes: f.notes.filter((_, ii) => ii !== i) }))} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--tx5)", padding: 2 }}><Icon name="x" size={13} /></button>
+                </div>
+              ))}
+              <button onClick={() => setForm(f => ({ ...f, notes: [...(f.notes||[]), { text: "", checked: false }] }))}
+                style={{ display: "flex", alignItems: "center", gap: 4, background: "none", border: "1.5px dashed var(--line-strong)", borderRadius: 8, padding: "6px 14px", fontSize: 12, color: "var(--tx3)", cursor: "pointer", fontFamily: "inherit", marginTop: 4 }}>
+                <Icon name="plus" size={12} /> Agregar nota
+              </button>
+            </div>
+          </div>
+);
+// Modal independiente (se usa desde el calendario, con selector de cliente)
+const PieceModal = ({ piece, defaults, clients, users, currentUser, onSave, onClose }) => {
+  const [form, setForm] = useState(() => piece ? pieceToForm(piece, currentUser) : emptyPieceForm(currentUser, { clientId: clients[0]?.id || "", ...defaults }));
+  const valid = form.title?.trim() && form.clientId;
+  return (
+    <Modal title={piece ? "Editar contenido" : "Nuevo contenido"} onClose={onClose} wide>
+      <PieceFormFields form={form} setForm={setForm} users={users} currentUser={currentUser} editorKey={piece?.id || "nuevo"} clients={clients} />
+      <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 16 }}>
+        <Btn variant="secondary" onClick={onClose}>Cancelar</Btn>
+        <Btn onClick={() => valid && onSave({ clientId: form.clientId, ...pieceFromForm(form, currentUser) })} disabled={!valid}>{piece ? "Guardar" : "Crear contenido"}</Btn>
+      </div>
+    </Modal>
+  );
+};
+
 // ─── Client Detail ────────────────────────────────────────────────────────────
 const ClientDetail = ({ initialTab, client, clients, setClients, tasks, setTasks, pages, setPages, meetings, setMeetings, tags, setTags, users, currentUser, onBack, addActivity }) => {
   const TAB_SLUGS = { contenido: "pages", reuniones: "meetings", tareas: "tasks" };
@@ -1795,60 +1885,7 @@ const ClientDetail = ({ initialTab, client, clients, setClients, tasks, setTasks
 
       {showPageModal && (
         <Modal title={editingPage ? "Editar contenido" : "Nuevo contenido"} onClose={() => { setShowPageModal(false); setEditingPage(null); }} wide>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0 16px" }}>
-            <div style={{ gridColumn: "1/-1" }}><Input label="Título" placeholder="Ej: Post lanzamiento nuevo producto" value={pageForm.title} onChange={e => setPageForm({ ...pageForm, title: e.target.value })} /></div>
-            <Select label="Tipo" value={pageForm.type || "post"} onChange={e => setPageForm({ ...pageForm, type: e.target.value })}>
-              <option value="post">Post</option><option value="reel">Reel</option><option value="story">Story</option><option value="campana">Campaña</option><option value="otro">Otro</option>
-            </Select>
-            <Select label="Responsable" value={pageForm.authorId || currentUser.id} onChange={e => setPageForm({ ...pageForm, authorId: e.target.value })}>
-              {users.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
-            </Select>
-            <div style={{ gridColumn: "1/-1", marginBottom: 16 }}>
-              <label className="tf-toggle">
-                <input type="checkbox" checked={!!pageForm.trial} onChange={e => {
-                  const trial = e.target.checked;
-                  setPageForm(f => ({ ...f, trial,
-                    releaseDate: trial ? (f.releaseDate || addDays(f.date || toYMD(new Date()), 1)) : "",
-                    status: !trial && f.status === "release" ? "scheduled" : f.status }));
-                }} />
-                <span><strong>Reel de prueba</strong><br /><span style={{ color: "var(--tx3)", fontSize: 13 }}>Se publica primero solo para no seguidores y después se libera a todos.</span></span>
-              </label>
-            </div>
-            <Input label={pageForm.trial ? "Publicación de prueba" : "Fecha de publicación"} type="date" value={pageForm.date || toYMD(new Date())} onChange={e => setPageForm({ ...pageForm, date: e.target.value })} />
-            {pageForm.trial
-              ? <Input label="Fecha de liberación" type="date" value={pageForm.releaseDate || addDays(pageForm.date || toYMD(new Date()), 1)} min={pageForm.date} onChange={e => setPageForm({ ...pageForm, releaseDate: e.target.value })} />
-              : <div />}
-            <div style={{ gridColumn: "1/-1" }}>
-              <Select label="Estado" value={pageForm.status || "production"} onChange={e => setPageForm({ ...pageForm, status: e.target.value })}>
-                {flowFor(pageForm).map(k => <option key={k} value={k}>{statusLabel(pageForm, k)}</option>)}
-              </Select>
-            </div>
-            <div style={{ gridColumn: "1/-1" }}>
-              <RichEditor key={editingPage?.id || "nuevo"} label="Brief y copy" doc={pageForm.contentDoc} text={pageForm.content}
-                onChange={({ doc, text }) => setPageForm(f => ({ ...f, contentDoc: doc, content: text }))}
-                placeholder="Mensaje principal, copy, referencias… (# título, - lista, [] checklist)" />
-            </div>
-            <div style={{ gridColumn: "1/-1" }}>
-              <label className="tf-label">
-                Action notes {pageForm.notes?.length > 0 && <span style={{ color: "var(--tx4)", fontWeight: 400 }}>({pageForm.notes.filter(n=>n.checked).length}/{pageForm.notes.length})</span>}
-              </label>
-              {(pageForm.notes || []).map((n, i) => (
-                <div key={i} style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
-                  <button onClick={() => setPageForm(f => ({ ...f, notes: f.notes.map((nn, ii) => ii === i ? { ...nn, checked: !nn.checked } : nn) }))}
-                    style={{ width: 16, height: 16, borderRadius: 4, border: `1.5px solid ${n.checked ? "#3db88a" : "var(--line-strong)"}`, background: n.checked ? "#3db88a" : "transparent", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", color: "#fff", fontSize: 10, cursor: "pointer", padding: 0 }}>
-                    {n.checked ? "✓" : ""}
-                  </button>
-                  <input value={n.text} onChange={e => setPageForm(f => ({ ...f, notes: f.notes.map((nn, ii) => ii === i ? { ...nn, text: e.target.value } : nn) }))}
-                    style={{ flex: 1, border: "1.5px solid var(--line)", borderRadius: 6, padding: "6px 10px", fontSize: 13, fontFamily: "inherit", outline: "none", background: "var(--field)", textDecoration: n.checked ? "line-through" : "none", color: n.checked ? "var(--tx3)" : "var(--tx)" }} />
-                  <button onClick={() => setPageForm(f => ({ ...f, notes: f.notes.filter((_, ii) => ii !== i) }))} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--tx5)", padding: 2 }}><Icon name="x" size={13} /></button>
-                </div>
-              ))}
-              <button onClick={() => setPageForm(f => ({ ...f, notes: [...(f.notes||[]), { text: "", checked: false }] }))}
-                style={{ display: "flex", alignItems: "center", gap: 4, background: "none", border: "1.5px dashed var(--line-strong)", borderRadius: 8, padding: "6px 14px", fontSize: 12, color: "var(--tx3)", cursor: "pointer", fontFamily: "inherit", marginTop: 4 }}>
-                <Icon name="plus" size={12} /> Agregar nota
-              </button>
-            </div>
-          </div>
+          <PieceFormFields form={pageForm} setForm={setPageForm} users={users} currentUser={currentUser} editorKey={editingPage?.id || "nuevo"} />
           <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 16 }}>
             <Btn variant="secondary" onClick={() => { setShowPageModal(false); setEditingPage(null); }}>Cancelar</Btn>
             <Btn onClick={savePage} disabled={!pageForm.title?.trim()}>{editingPage ? "Guardar" : "Crear contenido"}</Btn>
@@ -2129,7 +2166,20 @@ const WorkloadView = ({ tasks, users, clients }) => {
 
 // ─── Calendar ─────────────────────────────────────────────────────────────────
 // Calendario del mes: entregas (tareas) y publicaciones (contenido) en la misma grilla, empezando el lunes
-const CalendarView = ({ tasks, pages, clients, onOpenClient }) => {
+const CalendarView = ({ tasks, setTasks, pages, setPages, clients, users, tags, setTags, currentUser, addActivity, onOpenClient }) => {
+  const [menuDay, setMenuDay]   = useState(null);           // día con el menú "Nueva…" abierto
+  const [taskModal, setTaskModal]   = useState(null);       // { task } o { defaults }
+  const [pieceModal, setPieceModal] = useState(null);       // { piece } o { defaults }
+  const act = useTaskActions({ tasks, setTasks, addActivity, currentUser });
+  const savePiece = (data) => {
+    const editing = pieceModal?.piece;
+    if (editing) setPages(prev => prev.map(p => p.id === editing.id ? { ...p, ...data } : p));
+    else {
+      setPages(prev => [...prev, { id: "p" + Date.now(), ...data, createdAt: Date.now() }]);
+      addActivity(createEvent("task_created", `sumó la pieza "${data.title}"`, currentUser.id, { clientId: data.clientId }));
+    }
+    setPieceModal(null);
+  };
   const today = new Date();
   const [cur, setCur] = useState({ year: today.getFullYear(), month: today.getMonth() });
   const [show, setShow] = useState("all"); // all | tasks | content
@@ -2142,6 +2192,7 @@ const CalendarView = ({ tasks, pages, clients, onOpenClient }) => {
   const todayKey = toYMD(today);
   const monthName = first.toLocaleDateString("es-AR", { month: "long" }).replace(/^./, c => c.toUpperCase());
   const inClient = (x) => clientFilter === "all" || x.clientId === clientFilter;
+  const defClient = clientFilter !== "all" ? clientFilter : (clients.find(c => (c.status || "active") === "active") || clients[0])?.id;
   const clientOf = (id) => clients.find(c => c.id === id);
   const move = (d) => setCur(c => { const m = c.month + d; return { year: c.year + Math.floor(m / 12), month: ((m % 12) + 12) % 12 }; });
   return (
@@ -2161,6 +2212,7 @@ const CalendarView = ({ tasks, pages, clients, onOpenClient }) => {
           {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
         </select>
       </div>
+      <p style={{ margin: "-4px 0 12px", fontSize: 13, color: "var(--tx3)" }}>Tocá <strong>+</strong> en un día para crear una tarea o una pieza con esa fecha. Tocá un evento para editarlo.</p>
       <div className="tf-cal">
         {["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"].map(d => <div key={d} className="tf-cal-dow">{d}</div>)}
         {cells.map((day, i) => {
@@ -2170,14 +2222,24 @@ const CalendarView = ({ tasks, pages, clients, onOpenClient }) => {
           const dp = show === "tasks" ? [] : pages.filter(inClient).flatMap(p => pieceEvents(p).map(e => ({ ...e, p }))).filter(e => e.date === key);
           return (
             <div key={key} className={`tf-cal-cell${key === todayKey ? " today" : ""}`}>
-              <div className="tf-cal-day tf-num">{day}</div>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", position: "relative" }}>
+                <div className="tf-cal-day tf-num">{day}</div>
+                <button className="tf-cal-add" onClick={() => setMenuDay(menuDay === key ? null : key)} aria-label={`Agregar el ${day}`} aria-expanded={menuDay === key} title="Agregar"><Icon name="plus" size={13} /></button>
+                {menuDay === key && <>
+                  <div style={{ position: "fixed", inset: 0, zIndex: 40 }} onClick={() => setMenuDay(null)} />
+                  <div className="tf-menu" role="menu">
+                    <button role="menuitem" onClick={() => { setMenuDay(null); setTaskModal({ defaults: { dueDate: key, clientId: defClient } }); }}><Icon name="tasks" size={14} /> Tarea</button>
+                    <button role="menuitem" onClick={() => { setMenuDay(null); setPieceModal({ defaults: { date: key, clientId: defClient } }); }}><Icon name="edit" size={14} /> Contenido</button>
+                  </div>
+                </>}
+              </div>
               {dt.map(t => { const c = clientOf(t.clientId); return (
-                <button key={t.id} className="tf-chip" onClick={() => c && onOpenClient(c.id)} title={`${t.title} · ${c?.name || ""}`} style={{ opacity: t.status === "done" ? .5 : 1, textDecoration: t.status === "done" ? "line-through" : "none" }}>
+                <button key={t.id} className="tf-chip" onClick={() => setTaskModal({ task: t })} title={`${t.title} · ${c?.name || ""}`} style={{ opacity: t.status === "done" ? .5 : 1, textDecoration: t.status === "done" ? "line-through" : "none" }}>
                   <ClientDot client={c} size={6} /><span>{t.title}</span>
                 </button>
               ); })}
               {dp.map(({ p, ...e }) => { const c = clientOf(p.clientId); return (
-                <button key={e.id} className="tf-chip" onClick={() => c && onOpenClient(c.id, "contenido")} title={`${e.label}: ${p.title} · ${c?.name || ""}`}
+                <button key={e.id} className="tf-chip" onClick={() => setPieceModal({ piece: p })} title={`${e.label}: ${p.title} · ${c?.name || ""}`}
                   style={{ opacity: e.done ? .5 : 1, textDecoration: e.done ? "line-through" : "none" }}>
                   <span style={{ color: e.color, fontWeight: 700 }}>{e.label}</span><span>{p.title}</span>
                 </button>
@@ -2186,6 +2248,10 @@ const CalendarView = ({ tasks, pages, clients, onOpenClient }) => {
           );
         })}
       </div>
+      {taskModal && <TaskModal task={taskModal.task || null} defaults={taskModal.defaults} clients={clients} users={users} tags={tags} setTags={setTags} currentUser={currentUser}
+        onSave={form => { act.save(taskModal.task || null, form); setTaskModal(null); }} onClose={() => setTaskModal(null)} />}
+      {pieceModal && <PieceModal piece={pieceModal.piece} defaults={pieceModal.defaults} clients={clients} users={users} currentUser={currentUser}
+        onSave={savePiece} onClose={() => setPieceModal(null)} />}
     </div>
   );
 };
@@ -2625,7 +2691,7 @@ function TeamFlowApp({ theme, toggleTheme }) {
       case "tasks":    return <TasksView tasks={tasks} setTasks={setTasksTracked} clients={visibleClients} users={users} tags={tags} setTags={setTags} currentUser={currentUser} addActivity={addActivity} />;
       case "meetings": return <MeetingsView meetings={meetings} setMeetings={setMeetings} clients={visibleClients} users={users} tasks={tasks} setTasks={setTasksTracked} currentUser={currentUser} addActivity={addActivity} />;
       case "workload": return <WorkloadView tasks={tasks} users={users} clients={visibleClients} />;
-      case "calendar": return <CalendarView tasks={tasks} pages={pages} clients={visibleClients} onOpenClient={id => go("client-detail", id)} />;
+      case "calendar": return <CalendarView tasks={tasks} setTasks={setTasksTracked} pages={pages} setPages={setPages} clients={visibleClients} users={users} tags={tags} setTags={setTags} currentUser={currentUser} addActivity={addActivity} onOpenClient={(id, tab) => go("client-detail", id, tab)} />;
       case "activity": return <ActivityView activity={activity} users={users} clients={visibleClients} tasks={tasks} />;
       case "settings": return isAdmin ? <SettingsView users={users} onSaveUser={saveUser} clients={clients} setClients={setClients} currentUser={currentUser} onExport={exportBackup} onImport={importBackup} /> : null;
       case "client-detail": return <div><PageHeader eyebrow="Clientes" title="No encontramos este cliente" sub="Puede que se haya borrado o que no tengas acceso." /><Btn variant="secondary" onClick={() => go("clients")}>Volver a clientes</Btn></div>;
